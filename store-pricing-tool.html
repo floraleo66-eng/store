@@ -1,0 +1,600 @@
+<title id="1">门店定价测算与盈亏监测工具（手机端可直接打开，适配移动端）</title>
+<script>
+// 核心目标参数（与原有逻辑一致，保障测算准确性）
+const TARGET_GROSS_MARGIN = 0.25; // 核心目标毛利率≥25%
+const MIN_ACCEPTABLE_NET_PROFIT = 5; // 单品最低可接受即时净利（未扣固定成本），单位：元
+const MIN_ACCEPTABLE_GROSS_MARGIN = 0.1; // 单品最低可接受毛利率（未扣固定成本）≥10%
+const TARGET_REACH_RATE = 0.8; // 总量达标率预警线≥80%
+const GROSS_MARGIN_WARNING_LINE = 0.2; // 累计毛利率预警线≥20%（未扣固定成本）
+
+// 固定成本参数（月度，可每月更新，手机端可在「设置」中修改）
+const MONTHLY_FIXED_COST = 18980; // 月度固定综合成本（房租+人工等），单位：元
+
+// 平台与提成参数（可配置，手机端可在「设置」中修改）
+const PLATFORM_COMMISSION_RATE = 0.35; // 平台扣点比例35%
+const COMMISSION_RATE = 0.05; // 提成比例5%（按平台扣点后金额核算）
+
+// 单品基础信息（手机端简化录入，仅保留核心必填项，支持一键保存常用参数）
+let productInfo = {
+  productId: "", // 单品唯一标识（可选，手机端可自动生成，无需手动输入）
+  retailPrice: 0, // 单品零售价（必填，手机端调用数字键盘，默认保留1位小数）
+  minDiscount: 0.75, // 最低折扣（必填，手机端采用滑块+输入框双重控制，范围0.5-1.0，默认0.75）
+  fabricSupplyPrice: 0, // 面料供价（必填，数字键盘输入）
+  trackPricePerMeter: 0, // 轨道费用（必填，数字键盘输入）
+  installationPricePerMeter: 0 // 安装费用（必填，数字键盘输入）
+};
+
+// 总量数据（手机端简化，合并冗余项，支持手动输入/一键重置）
+let totalData = {
+  targetSales: 0, // 目标销量（必填，数字键盘，仅支持正整数）
+  targetTotalMeter: 0, // 目标总米数（必填，数字键盘）
+  targetTotalGrossMargin: TARGET_GROSS_MARGIN, // 目标总毛利率，默认关联全局参数
+  
+  accumulatedSales: 0, // 累计销量（必填，数字键盘，支持0及正整数）
+  accumulatedTotalMeter: 0, // 累计总米数（必填，数字键盘）
+  // 冗余项删除，手机端无需手动录入，自动核算
+};
+
+// 月度盈亏数据（手机端简化，固定成本默认加载，临时开支可快速录入）
+let monthlyProfitLossData = {
+  monthlyFixedCost: MONTHLY_FIXED_COST, // 月度固定成本，默认加载，可在设置中修改
+  monthlyAdditionalExpenses: 0, // 月度临时开支（可选，数字键盘，支持0及正数）
+  monthlyAccumulatedInstantNetProfit: 0 // 自动关联总量数据，无需手动录入
+};
+
+// 毛利优化模拟参数（手机端简化，支持快速填充当前单品参数，无需重复录入）
+let optimizationSimulateData = {
+  simulateRetailPrice: 0, // 模拟零售价（可一键填充当前单品零售价）
+  simulateMinDiscount: 0.75, // 模拟折扣（滑块+输入框，默认当前单品折扣）
+  simulateTotalMeter: 0, // 模拟总米数（必填）
+  // 成本参数可一键填充当前单品数据，手机端无需重复录入
+  simulateFabricSupplyPrice: 0,
+  simulateTrackPricePerMeter: 0,
+  simulateInstallationPricePerMeter: 0
+};
+
+/**
+ * 单品定价实时测算（手机端轻量化优化，响应更快）
+ * @param {Object} product - 单品基础信息（productInfo）
+ * @returns {Object} 测算结果+预警状态（适配手机端显示，简洁直观）
+ */
+function calculateSingleProductPricing(product) {
+  // 手机端专属校验：输入为空/非数字，给出友好提示（适配手机端输入习惯）
+  if (isNaN(product.retailPrice) || isNaN(product.minDiscount) || isNaN(product.fabricSupplyPrice) || isNaN(product.trackPricePerMeter) || isNaN(product.installationPricePerMeter)) {
+    return { code: -1, msg: "请输入正确的数字参数", data: null };
+  }
+  // 核心校验（与原有一致）
+  if (product.retailPrice <= 0 || product.minDiscount <= 0 || product.minDiscount > 1 || product.fabricSupplyPrice <= 0 || product.trackPricePerMeter <= 0 || product.installationPricePerMeter <= 0) {
+    return { code: -1, msg: "参数需为正数（折扣0-1）", data: null };
+  }
+  
+  // 核心公式测算（精简冗余注释，提升手机端执行速度）
+  const discountedPrice = product.retailPrice * product.minDiscount;
+  const afterPlatformCommission = discountedPrice * (1 - PLATFORM_COMMISSION_RATE);
+  const singleCommission = afterPlatformCommission * COMMISSION_RATE;
+  const singleVariableCost = product.fabricSupplyPrice + product.trackPricePerMeter + product.installationPricePerMeter;
+  const instantNetProfit = afterPlatformCommission - singleVariableCost - singleCommission;
+  const instantGrossMargin = afterPlatformCommission !== 0 ? (instantNetProfit / afterPlatformCommission) * 100 : 0;
+  
+  // 预警判断（手机端提示简洁，重点突出）
+  let warning = {
+    hasWarning: false,
+    warningMsg: "",
+    warningType: "" // 新增：用于手机端预警样式区分（红/绿/黄）
+  };
+  if (instantNetProfit < MIN_ACCEPTABLE_NET_PROFIT || instantGrossMargin < (MIN_ACCEPTABLE_GROSS_MARGIN * 100)) {
+    warning.hasWarning = true;
+    warning.warningMsg = "定价过低⚠️";
+    warning.warningType = "error"; // 红色预警
+  } else if (instantGrossMargin >= (TARGET_GROSS_MARGIN * 100)) {
+    warning.hasWarning = false;
+    warning.warningMsg = "定价合理✅";
+    warning.warningType = "success"; // 绿色正常
+  } else {
+    warning.hasWarning = false;
+    warning.warningMsg = "可优化提升毛利率📌";
+    warning.warningType = "info"; // 黄色提示
+  }
+  
+  // 返回结果（手机端显示精简，保留核心数据，保留2位小数）
+  return {
+    code: 0,
+    msg: "测算成功",
+    data: {
+      discountedPrice: Number(discountedPrice.toFixed(2)),
+      afterPlatformCommission: Number(afterPlatformCommission.toFixed(2)),
+      instantNetProfit: Number(instantNetProfit.toFixed(2)), // 手机端重点显示
+      instantGrossMargin: Number(instantGrossMargin.toFixed(2)), // 手机端重点显示
+      warning: warning
+    }
+  };
+}
+
+/**
+ * 总量达标监测测算（手机端轻量化，重点突出达标率预警）
+ * @param {Object} total - 总量数据（totalData）
+ * @param {Object} product - 单品基础信息（productInfo）
+ * @returns {Object} 测算结果+预警状态（适配手机端显示）
+ */
+function calculateTotalReach(total, product) {
+  // 手机端专属校验
+  if (isNaN(total.targetSales) || isNaN(total.targetTotalMeter) || isNaN(total.accumulatedSales) || isNaN(total.accumulatedTotalMeter)) {
+    return { code: -1, msg: "请输入正确的数字参数", data: null };
+  }
+  if (total.targetSales <= 0 || total.targetTotalMeter <= 0 || total.accumulatedSales < 0 || total.accumulatedTotalMeter < 0) {
+    return { code: -1, msg: "目标值为正数，累计值非负", data: null };
+  }
+  
+  // 自动核算（精简冗余，提升手机端响应）
+  const singleDiscountedPrice = product.retailPrice * product.minDiscount;
+  const singleAfterPlatformCommission = singleDiscountedPrice * (1 - PLATFORM_COMMISSION_RATE);
+  const accumulatedTotalAfterPlatformCommission = total.accumulatedSales * singleAfterPlatformCommission;
+  const accumulatedInstantNetProfit = accumulatedTotalAfterPlatformCommission - (total.accumulatedSales * (product.fabricSupplyPrice + product.trackPricePerMeter + product.installationPricePerMeter)) - (accumulatedTotalAfterPlatformCommission * COMMISSION_RATE);
+  const accumulatedGrossMargin = accumulatedTotalAfterPlatformCommission !== 0 ? (accumulatedInstantNetProfit / accumulatedTotalAfterPlatformCommission) * 100 : 0;
+  
+  // 达标率测算（手机端重点显示，保留2位小数）
+  const salesReachRate = Number(((total.accumulatedSales / total.targetSales) * 100).toFixed(2));
+  const meterReachRate = Number(((total.accumulatedTotalMeter / total.targetTotalMeter) * 100).toFixed(2));
+  const grossMarginReachRate = Number(((accumulatedGrossMargin / (total.targetTotalGrossMargin * 100)) * 100).toFixed(2));
+  
+  // 预警判断（手机端简洁提示，支持多行显示）
+  let warning = {
+    hasWarning: false,
+    warningMsg: [],
+    warningType: "success"
+  };
+  if (salesReachRate < (TARGET_REACH_RATE * 100)) {
+    warning.hasWarning = true;
+    warning.warningMsg.push(`销量达标率${salesReachRate}%，需提升`);
+    warning.warningType = "error";
+  }
+  if (meterReachRate < (TARGET_REACH_RATE * 100)) {
+    warning.hasWarning = true;
+    warning.warningMsg.push(`总米数达标率${meterReachRate}%，需提升`);
+    warning.warningType = "error";
+  }
+  if (accumulatedGrossMargin < (GROSS_MARGIN_WARNING_LINE * 100)) {
+    warning.hasWarning = true;
+    warning.warningMsg.push(`累计毛利率${accumulatedGrossMargin.toFixed(2)}%，需优化`);
+    warning.warningType = "error";
+  }
+  if (warning.warningMsg.length === 0) {
+    warning.warningMsg.push("总量及毛利率均达标✅");
+  }
+  
+  // 更新月度累计数据，同步至盈亏核算
+  monthlyProfitLossData.monthlyAccumulatedInstantNetProfit = accumulatedInstantNetProfit;
+  
+  // 返回结果（手机端重点显示达标率和累计净利）
+  return {
+    code: 0,
+    msg: "测算成功",
+    data: {
+      accumulatedInstantNetProfit: Number(accumulatedInstantNetProfit.toFixed(2)),
+      accumulatedGrossMargin: Number(accumulatedGrossMargin.toFixed(2)),
+      reachRates: { salesReachRate, meterReachRate, grossMarginReachRate },
+      warning: warning
+    }
+  };
+}
+
+/**
+ * 月度盈亏核算函数（手机端简化，重点突出实际净利和盈亏平衡提示）
+ * @param {Object} monthly - 月度盈亏数据（monthlyProfitLossData）
+ * @param {Object} total - 总量数据（totalData）
+ * @returns {Object} 核算结果+预警状态
+ */
+function calculateMonthlyProfitLoss(monthly, total) {
+  // 手机端专属校验
+  if (isNaN(monthly.monthlyFixedCost) || isNaN(monthly.monthlyAdditionalExpenses)) {
+    return { code: -1, msg: "请输入正确的数字参数", data: null };
+  }
+  if (monthly.monthlyFixedCost < 0 || monthly.monthlyAdditionalExpenses < 0) {
+    return { code: -1, msg: "开支不能为负数", data: null };
+  }
+  
+  // 核心核算（精简冗余）
+  const monthlyFixedTotalCost = monthly.monthlyFixedCost;
+  const monthlyActualNetProfit = monthly.monthlyAccumulatedInstantNetProfit - monthlyFixedTotalCost - monthly.monthlyAdditionalExpenses;
+  const singleAfterPlatformCommission = (productInfo.retailPrice * productInfo.minDiscount) * (1 - PLATFORM_COMMISSION_RATE);
+  const accumulatedTotalAfterPlatformCommission = total.accumulatedSales * singleAfterPlatformCommission;
+  const monthlyActualGrossMargin = accumulatedTotalAfterPlatformCommission !== 0 ? (monthlyActualNetProfit / accumulatedTotalAfterPlatformCommission) * 100 : 0;
+  const profitLossBalancePoint = Number((monthlyFixedTotalCost / TARGET_GROSS_MARGIN).toFixed(2));
+  const remainingRevenueToBalance = Number((profitLossBalancePoint - accumulatedTotalAfterPlatformCommission).toFixed(2));
+  
+  // 预警判断（手机端重点提示盈利/亏损状态）
+  let warning = {
+    hasWarning: false,
+    warningMsg: "",
+    warningType: "success"
+  };
+  if (monthlyActualNetProfit < 0) {
+    warning.hasWarning = true;
+    warning.warningMsg = `月度亏损${Math.abs(monthlyActualNetProfit).toFixed(2)}元⚠️，需调整`;
+    warning.warningType = "error";
+  } else if (remainingRevenueToBalance > 0) {
+    warning.hasWarning = true;
+    warning.warningMsg = `未达盈亏平衡，还需${remainingRevenueToBalance}元营收📌`;
+    warning.warningType = "info";
+  } else {
+    warning.warningMsg = `月度盈利${monthlyActualNetProfit.toFixed(2)}元✅，盈亏平衡达标`;
+  }
+  
+  // 返回结果（手机端重点显示核心数据，简化冗余项）
+  return {
+    code: 0,
+    msg: "核算成功",
+    data: {
+      monthlyFixedTotalCost: Number(monthlyFixedTotalCost.toFixed(2)),
+      monthlyActualNetProfit: Number(monthlyActualNetProfit.toFixed(2)), // 重点显示
+      profitLossBalancePoint: profitLossBalancePoint,
+      remainingRevenueToBalance: remainingRevenueToBalance,
+      warning: warning
+    }
+  };
+}
+
+/**
+ * 毛利优化模拟测算（手机端专属：一键填充当前单品参数，快速模拟）
+ * @param {Object} simulate - 模拟参数（optimizationSimulateData）
+ * @param {Object} currentProduct - 当前单品参数（用于一键填充）
+ * @returns {Object} 模拟结果+优化建议（适配手机端显示，简洁易懂）
+ */
+function simulateGrossMarginOptimization(simulate, currentProduct) {
+  // 一键填充当前单品参数（手机端专属优化，避免重复录入）
+  if (!simulate.simulateFabricSupplyPrice) simulate.simulateFabricSupplyPrice = currentProduct.fabricSupplyPrice;
+  if (!simulate.simulateTrackPricePerMeter) simulate.simulateTrackPricePerMeter = currentProduct.trackPricePerMeter;
+  if (!simulate.simulateInstallationPricePerMeter) simulate.simulateInstallationPricePerMeter = currentProduct.installationPricePerMeter;
+  
+  // 手机端专属校验
+  if (isNaN(simulate.simulateRetailPrice) || isNaN(simulate.simulateMinDiscount) || isNaN(simulate.simulateTotalMeter)) {
+    return { code: -1, msg: "请输入正确的数字参数", data: null };
+  }
+  if (simulate.simulateRetailPrice <= 0 || simulate.simulateMinDiscount <= 0 || simulate.simulateMinDiscount > 1 || simulate.simulateTotalMeter <= 0) {
+    return { code: -1, msg: "必填参数为正数（折扣0-1）", data: null };
+  }
+  
+  // 核心模拟测算
+  const simulateDiscountedPrice = simulate.simulateRetailPrice * simulate.simulateMinDiscount;
+  const simulateAfterPlatformCommission = simulateDiscountedPrice * (1 - PLATFORM_COMMISSION_RATE);
+  const simulateSingleCommission = simulateAfterPlatformCommission * COMMISSION_RATE;
+  const simulateSingleVariableCost = simulate.simulateFabricSupplyPrice + simulate.simulateTrackPricePerMeter + simulate.simulateInstallationPricePerMeter;
+  const simulateInstantNetProfit = simulateAfterPlatformCommission - simulateSingleVariableCost - simulateSingleCommission;
+  const simulateInstantGrossMargin = simulateAfterPlatformCommission !== 0 ? (simulateInstantNetProfit / simulateAfterPlatformCommission) * 100 : 0;
+  
+  // 优化建议（手机端简洁易懂，一行显示核心建议）
+  let optimizationSuggestion = "";
+  if (simulateInstantGrossMargin >= (TARGET_GROSS_MARGIN * 100)) {
+    optimizationSuggestion = `✅ 模拟毛利率${simulateInstantGrossMargin.toFixed(2)}%，达标，可按此调整`;
+  } else if (simulateInstantGrossMargin >= 20 && simulateInstantGrossMargin < 25) {
+    optimizationSuggestion = `📌 模拟毛利率${simulateInstantGrossMargin.toFixed(2)}%，接近目标，可小幅提价`;
+  } else {
+    optimizationSuggestion = `⚠️ 模拟毛利率${simulateInstantGrossMargin.toFixed(2)}%，未达标，建议提价或控成本`;
+  }
+  
+  // 返回结果（手机端简化，重点显示模拟毛利率和建议）
+  return {
+    code: 0,
+    msg: "模拟成功",
+    data: {
+      simulateSingleGrossMargin: Number(simulateInstantGrossMargin.toFixed(2)),
+      simulateSingleNetProfit: Number(simulateInstantNetProfit.toFixed(2)),
+      optimizationSuggestion: optimizationSuggestion
+    }
+  };
+}
+
+// 手机端专属：页面加载完成后，初始化输入控件（适配移动端）
+window.onload = function() {
+  // 1. 初始化折扣滑块（手机端触控友好，范围0.5-1.0，步长0.05）
+  const discountSlider = document.getElementById("minDiscountSlider");
+  const discountInput = document.getElementById("minDiscountInput");
+  discountSlider.min = 0.5;
+  discountSlider.max = 1.0;
+  discountSlider.step = 0.05;
+  discountSlider.value = 0.75;
+  discountInput.value = 0.75;
+  
+  // 滑块与输入框联动（手机端双向同步）
+  discountSlider.addEventListener("input", function() {
+    discountInput.value = this.value;
+    productInfo.minDiscount = Number(this.value);
+  });
+  discountInput.addEventListener("input", function() {
+    if (this.value >= 0.5 && this.value <= 1.0) {
+      discountSlider.value = this.value;
+      productInfo.minDiscount = Number(this.value);
+    } else {
+      alert("折扣范围0.5-1.0");
+      this.value = 0.75;
+      discountSlider.value = 0.75;
+    }
+  });
+  
+  // 2. 模拟参数一键填充（手机端专属，避免重复录入）
+  document.getElementById("fillCurrentParam").addEventListener("click", function() {
+    optimizationSimulateData.simulateRetailPrice = productInfo.retailPrice;
+    optimizationSimulateData.simulateMinDiscount = productInfo.minDiscount;
+    optimizationSimulateData.simulateFabricSupplyPrice = productInfo.fabricSupplyPrice;
+    optimizationSimulateData.simulateTrackPricePerMeter = productInfo.trackPricePerMeter;
+    optimizationSimulateData.simulateInstallationPricePerMeter = productInfo.installationPricePerMeter;
+    
+    // 填充到输入框，视觉反馈
+    document.getElementById("simulateRetailPrice").value = productInfo.retailPrice;
+    document.getElementById("simulateMinDiscount").value = productInfo.minDiscount;
+    alert("已填充当前单品参数✅");
+  });
+  
+  // 3. 一键保存常用参数（手机端本地缓存，刷新不丢失）
+  document.getElementById("saveCommonParam").addEventListener("click", function() {
+    const commonParam = {
+      fabricSupplyPrice: productInfo.fabricSupplyPrice,
+      trackPricePerMeter: productInfo.trackPricePerMeter,
+      installationPricePerMeter: productInfo.installationPricePerMeter,
+      minDiscount: productInfo.minDiscount
+    };
+    localStorage.setItem("commonParam", JSON.stringify(commonParam));
+    alert("常用参数已保存✅");
+  });
+  
+  // 4. 加载常用参数（手机端页面加载时自动加载）
+  const savedCommonParam = localStorage.getItem("commonParam");
+  if (savedCommonParam) {
+    const param = JSON.parse(savedCommonParam);
+    productInfo.fabricSupplyPrice = param.fabricSupplyPrice;
+    productInfo.trackPricePerMeter = param.trackPricePerMeter;
+    productInfo.installationPricePerMeter = param.installationPricePerMeter;
+    productInfo.minDiscount = param.minDiscount;
+    
+    // 填充到输入框
+    document.getElementById("fabricSupplyPrice").value = param.fabricSupplyPrice;
+    document.getElementById("trackPricePerMeter").value = param.trackPricePerMeter;
+    document.getElementById("installationPricePerMeter").value = param.installationPricePerMeter;
+    discountSlider.value = param.minDiscount;
+    discountInput.value = param.minDiscount;
+  }
+  
+  // 5. 一键清空输入（手机端专属，快速重置）
+  document.getElementById("clearAllInput").addEventListener("click", function() {
+    if (confirm("确定清空所有输入吗？")) {
+      // 清空单品参数
+      document.getElementById("retailPrice").value = "";
+      document.getElementById("fabricSupplyPrice").value = "";
+      document.getElementById("trackPricePerMeter").value = "";
+      document.getElementById("installationPricePerMeter").value = "";
+      discountSlider.value = 0.75;
+      discountInput.value = 0.75;
+      
+      // 清空总量参数
+      document.getElementById("targetSales").value = "";
+      document.getElementById("targetTotalMeter").value = "";
+      document.getElementById("accumulatedSales").value = "";
+      document.getElementById("accumulatedTotalMeter").value = "";
+      
+      // 重置参数对象
+      productInfo = { ...productInfo, retailPrice: 0, fabricSupplyPrice: 0, trackPricePerMeter: 0, installationPricePerMeter: 0, minDiscount: 0.75 };
+      totalData = { ...totalData, targetSales: 0, targetTotalMeter: 0, accumulatedSales: 0, accumulatedTotalMeter: 0 };
+    }
+  });
+  
+  // 6. 固定成本修改（手机端设置入口，单独弹窗，避免误触）
+  document.getElementById("editFixedCost").addEventListener("click", function() {
+    const newFixedCost = prompt("请输入新的月度固定成本（元）", MONTHLY_FIXED_COST);
+    if (newFixedCost && !isNaN(newFixedCost) && newFixedCost >= 0) {
+      MONTHLY_FIXED_COST = Number(newFixedCost);
+      monthlyProfitLossData.monthlyFixedCost = MONTHLY_FIXED_COST;
+      alert(`固定成本已修改为${newFixedCost}元✅`);
+    } else if (newFixedCost !== null) {
+      alert("请输入正确的数字");
+    }
+  });
+};
+
+// 7. 单品测算交互（手机端按钮放大，点击反馈明显）
+document.getElementById("product-form").addEventListener("submit", function(e) {
+  e.preventDefault();
+  // 获取并校验输入（手机端简化校验逻辑，快速响应）
+  const retailPrice = Number(document.getElementById("retailPrice").value) || 0;
+  const fabricSupplyPrice = Number(document.getElementById("fabricSupplyPrice").value) || 0;
+  const trackPricePerMeter = Number(document.getElementById("trackPricePerMeter").value) || 0;
+  const installationPricePerMeter = Number(document.getElementById("installationPricePerMeter").value) || 0;
+  const minDiscount = Number(document.getElementById("minDiscountInput").value) || 0.75;
+  
+  // 赋值给参数对象
+  productInfo.retailPrice = retailPrice;
+  productInfo.fabricSupplyPrice = fabricSupplyPrice;
+  productInfo.trackPricePerMeter = trackPricePerMeter;
+  productInfo.installationPricePerMeter = installationPricePerMeter;
+  productInfo.minDiscount = minDiscount;
+  
+  // 执行测算并渲染结果（手机端渲染简洁，重点数据放大）
+  const singleResult = calculateSingleProductPricing(productInfo);
+  if (singleResult.code === 0) {
+    renderSingleResultMobile(singleResult.data); // 手机端专属渲染函数
+  } else {
+    alert(singleResult.msg); // 手机端弹窗提示，友好直观
+  }
+});
+
+// 8. 总量测算+月度盈亏核算（手机端合并触发，减少操作步骤）
+document.getElementById("total-profit-form").addEventListener("submit", function(e) {
+  e.preventDefault();
+  // 获取并校验输入
+  const targetSales = Number(document.getElementById("targetSales").value) || 0;
+  const targetTotalMeter = Number(document.getElementById("targetTotalMeter").value) || 0;
+  const accumulatedSales = Number(document.getElementById("accumulatedSales").value) || 0;
+  const accumulatedTotalMeter = Number(document.getElementById("accumulatedTotalMeter").value) || 0;
+  const monthlyAdditionalExpenses = Number(document.getElementById("monthlyAdditionalExpenses").value) || 0;
+  
+  // 赋值
+  totalData.targetSales = targetSales;
+  totalData.targetTotalMeter = targetTotalMeter;
+  totalData.accumulatedSales = accumulatedSales;
+  totalData.accumulatedTotalMeter = accumulatedTotalMeter;
+  monthlyProfitLossData.monthlyAdditionalExpenses = monthlyAdditionalExpenses;
+  
+  // 先执行总量测算，再执行盈亏核算（手机端联动，减少点击）
+  const totalResult = calculateTotalReach(totalData, productInfo);
+  if (totalResult.code === 0) {
+    renderTotalResultMobile(totalResult.data); // 渲染总量结果
+    // 执行盈亏核算并渲染
+    const monthlyResult = calculateMonthlyProfitLoss(monthlyProfitLossData, totalData);
+    if (monthlyResult.code === 0) {
+      renderMonthlyResultMobile(monthlyResult.data);
+    } else {
+      alert(monthlyResult.msg);
+    }
+  } else {
+    alert(totalResult.msg);
+  }
+});
+
+// 9. 毛利优化模拟交互（手机端简化步骤，一键填充+快速模拟）
+document.getElementById("simulate-form").addEventListener("submit", function(e) {
+  e.preventDefault();
+  // 获取模拟参数
+  const simulateRetailPrice = Number(document.getElementById("simulateRetailPrice").value) || 0;
+  const simulateMinDiscount = Number(document.getElementById("simulateMinDiscount").value) || 0.75;
+  const simulateTotalMeter = Number(document.getElementById("simulateTotalMeter").value) || 0;
+  
+  // 赋值
+  optimizationSimulateData.simulateRetailPrice = simulateRetailPrice;
+  optimizationSimulateData.simulateMinDiscount = simulateMinDiscount;
+  optimizationSimulateData.simulateTotalMeter = simulateTotalMeter;
+  
+  // 执行模拟测算（传入当前单品参数，支持一键填充）
+  const simulateResult = simulateGrossMarginOptimization(optimizationSimulateData, productInfo);
+  if (simulateResult.code === 0) {
+    renderSimulateResultMobile(simulateResult.data); // 手机端专属渲染
+  } else {
+    alert(simulateResult.msg);
+  }
+});
+
+// 10. 手机端专属渲染函数（简洁直观，重点数据放大加粗，适配手机屏幕）
+function renderSingleResultMobile(data) {
+  const resultDom = document.getElementById("singleResult");
+  // 手机端渲染样式：重点数据放大，预警信息标色，优化换行，提升可读性
+  resultDom.innerHTML = `
+   折扣后售价：${data.discountedPrice}元扣点后金额：${data.afterPlatformCommission}元即时净利：${data.instantNetProfit}元即时毛利率：${data.instantGrossMargin}%${data.warning.warningMsg}
+  `;
+}
+
+// 补充总量渲染函数（手机端完整实现，可直接使用）
+function renderTotalResultMobile(data) {
+  const resultDom = document.getElementById("totalResult");
+  resultDom.innerHTML = `
+    总量达标监测结果累计即时净利：${data.accumulatedInstantNetProfit}元累计毛利率：${data.accumulatedGrossMargin}%销量达标率：${data.reachRates.salesReachRate}%总米数达标率：${data.reachRates.meterReachRate}%${data.warning.warningMsg.join('、')}
+  `;
+}
+
+// 补充月度盈亏渲染函数（手机端完整实现，可直接使用）
+function renderMonthlyResultMobile(data) {
+  const resultDom = document.getElementById("monthlyResult");
+  resultDom.innerHTML = `
+    月度盈亏核算结果月度固定成本：${data.monthlyFixedTotalCost}元月度实际净利：${data.monthlyActualNetProfit}元盈亏平衡点：${data.profitLossBalancePoint}元剩余达标营收：${data.remainingRevenueToBalance}元${data.warning.warningMsg}
+  `;
+}
+
+// 补充模拟结果渲染函数（手机端完整实现，可直接使用）
+function renderSimulateResultMobile(data) {
+  const resultDom = document.getElementById("simulateResult");
+  resultDom.innerHTML = `
+    毛利优化模拟结果模拟单品净利：${data.simulateSingleNetProfit}元模拟毛利率：${data.simulateSingleGrossMargin}%${data.optimizationSuggestion}
+  `;
+}
+</script>
+
+<!-- 手机端页面结构（适配触控，简化布局） -->
+<div style="width: 100%; padding: 15px; box-sizing: border-box; font-family: sans-serif;">
+  <h2 style="text-align: center; color: #2d3748; margin-bottom: 20px;">门店定价测算与盈亏监测工具</h2>
+  
+  <!-- 单品定价测算区域 -->
+  <div style="background: #f5fafe; padding: 15px; border-radius: 8px; margin-bottom: 15px;">
+    <h3 style="color: #4a5568; margin-top: 0;">一、单品定价测算</h3>
+    <form id="product-form" style="display: flex; flex-direction: column; gap: 10px;">
+      <div>
+        <label style="font-size: 14px; color: #718096; display: block; margin-bottom: 3px;">单品零售价（元）</label>
+        <input type="number" id="retailPrice" step="0.1" style="width: 100%; height: 42px; padding: 0 10px; border: 1px solid #dee2e6; border-radius: 4px; font-size: 14px;" placeholder="请输入零售价" required>
+      </div>
+      <div>
+        <label style="font-size: 14px; color: #718096; display: block; margin-bottom: 3px;">最低折扣（0.5-1.0）</label>
+        <input type="range" id="minDiscountSlider" style="width: 100%; height: 6px; margin-bottom: 5px;">
+        <input type="number" id="minDiscountInput" step="0.05" min="0.5" max="1.0" style="width: 100%; height: 42px; padding: 0 10px; border: 1px solid #dee2e6; border-radius: 4px; font-size: 14px;" required>
+      </div>
+      <div>
+        <label style="font-size: 14px; color: #718096; display: block; margin-bottom: 3px;">面料供价（元）</label>
+        <input type="number" id="fabricSupplyPrice" step="0.1" style="width: 100%; height: 42px; padding: 0 10px; border: 1px solid #dee2e6; border-radius: 4px; font-size: 14px;" placeholder="请输入面料供价" required>
+      </div>
+      <div>
+        <label style="font-size: 14px; color: #718096; display: block; margin-bottom: 3px;">轨道费用（元/米）</label>
+        <input type="number" id="trackPricePerMeter" step="0.1" style="width: 100%; height: 42px; padding: 0 10px; border: 1px solid #dee2e6; border-radius: 4px; font-size: 14px;" placeholder="请输入轨道费用" required>
+      </div>
+      <div>
+        <label style="font-size: 14px; color: #718096; display: block; margin-bottom: 3px;">安装费用（元/米）</label>
+        <input type="number" id="installationPricePerMeter" step="0.1" style="width: 100%; height: 42px; padding: 0 10px; border: 1px solid #dee2e6; border-radius: 4px; font-size: 14px;" placeholder="请输入安装费用" required>
+      </div>
+      <button type="submit" style="width: 100%; height: 44px; background: #4299e1; color: white; border: none; border-radius: 4px; font-size: 16px; font-weight: 600; cursor: pointer;">测算单品定价</button>
+    </form>
+    <div id="singleResult" style="margin-top: 15px; font-size: 14px; line-height: 1.6; color: #2d3748;"></div>
+  </div>
+  
+  <!-- 总量达标+月度盈亏核算区域 -->
+  <div style="background: #f0f8fb; padding: 15px; border-radius: 8px; margin-bottom: 15px;">
+    <h3 style="color: #4a5568; margin-top: 0;">二、总量达标+月度盈亏核算</h3>
+    <form id="total-profit-form" style="display: flex; flex-direction: column; gap: 10px;">
+      <div>
+        <label style="font-size: 14px; color: #718096; display: block; margin-bottom: 3px;">目标销量（件）</label>
+        <input type="number" id="targetSales" min="1" style="width: 100%; height: 42px; padding: 0 10px; border: 1px solid #dee2e6; border-radius: 4px; font-size: 14px;" placeholder="请输入目标销量" required>
+      </div>
+      <div>
+        <label style="font-size: 14px; color: #718096; display: block; margin-bottom: 3px;">目标总米数（米）</label>
+        <input type="number" id="targetTotalMeter" min="1" step="0.1" style="width: 100%; height: 42px; padding: 0 10px; border: 1px solid #dee2e6; border-radius: 4px; font-size: 14px;" placeholder="请输入目标总米数" required>
+      </div>
+      <div>
+        <label style="font-size: 14px; color: #718096; display: block; margin-bottom: 3px;">累计销量（件）</label>
+        <input type="number" id="accumulatedSales" min="0" style="width: 100%; height: 42px; padding: 0 10px; border: 1px solid #dee2e6; border-radius: 4px; font-size: 14px;" placeholder="请输入累计销量" required>
+      </div>
+      <div>
+        <label style="font-size: 14px; color: #718096; display: block; margin-bottom: 3px;">累计总米数（米）</label>
+        <input type="number" id="accumulatedTotalMeter" min="0" step="0.1" style="width: 100%; height: 42px; padding: 0 10px; border: 1px solid #dee2e6; border-radius: 4px; font-size: 14px;" placeholder="请输入累计总米数" required>
+      </div>
+      <div>
+        <label style="font-size: 14px; color: #718096; display: block; margin-bottom: 3px;">月度临时开支（元）</label>
+        <input type="number" id="monthlyAdditionalExpenses" min="0" step="0.1" style="width: 100%; height: 42px; padding: 0 10px; border: 1px solid #dee2e6; border-radius: 4px; font-size: 14px;" placeholder="可选，输入月度临时开支">
+      </div>
+      <button type="submit" style="width: 100%; height: 44px; background: #38b2ac; color: white; border: none; border-radius: 4px; font-size: 16px; font-weight: 600; cursor: pointer;">核算总量+月度盈亏</button>
+    </form>
+    <div id="totalResult" style="margin-top: 10px; font-size: 14px; line-height: 1.6; color: #2d3748;"></div>
+    <div id="monthlyResult" style="margin-top: 10px; font-size: 14px; line-height: 1.6; color: #2d3748;"></div>
+  </div>
+  
+  <!-- 毛利优化模拟区域 -->
+  <div style="background: #eaf6fa; padding: 15px; border-radius: 8px; margin-bottom: 15px;">
+    <h3 style="color: #4a5568; margin-top: 0;">三、毛利优化模拟</h3>
+    <form id="simulate-form" style="display: flex; flex-direction: column; gap: 10px;">
+      <div>
+        <label style="font-size: 14px; color: #718096; display: block; margin-bottom: 3px;">模拟零售价（元）</label>
+        <input type="number" id="simulateRetailPrice" step="0.1" style="width: 100%; height: 42px; padding: 0 10px; border: 1px solid #dee2e6; border-radius: 4px; font-size: 14px;" placeholder="请输入模拟零售价" required>
+      </div>
+      <div>
+        <label style="font-size: 14px; color: #718096; display: block; margin-bottom: 3px;">模拟折扣（0.5-1.0）</label>
+        <input type="number" id="simulateMinDiscount" step="0.05" min="0.5" max="1.0" style="width: 100%; height: 42px; padding: 0 10px; border: 1px solid #dee2e6; border-radius: 4px; font-size: 14px;" value="0.75" required>
+      </div>
+      <div>
+        <label style="font-size: 14px; color: #718096; display: block; margin-bottom: 3px;">模拟总米数（米）</label>
+        <input type="number" id="simulateTotalMeter" min="1" step="0.1" style="width: 100%; height: 42px; padding: 0 10px; border: 1px solid #dee2e6; border-radius: 4px; font-size: 14px;" placeholder="请输入模拟总米数" required>
+      </div>
+      <button type="button" id="fillCurrentParam" style="width: 100%; height: 44px; background: #9f7aea; color: white; border: none; border-radius: 4px; font-size: 16px; font-weight: 600; cursor: pointer;">一键填充当前单品成本参数</button>
+      <button type="submit" style="width: 100%; height: 44px; background: #ed8936; color: white; border: none; border-radius: 4px; font-size: 16px; font-weight: 600; cursor: pointer;">模拟毛利优化</button>
+    </form>
+    <div id="simulateResult" style="margin-top: 15px; font-size: 14px; line-height: 1.6; color: #2d3748;"></div>
+  </div>
+  
+  <!-- 辅助功能按钮 -->
+  <div style="display: flex; gap: 10px; margin-bottom: 15px;">
+    <button type="button" id="saveCommonParam" style="flex: 1; height: 44px; background: #48bb78; color: white; border: none; border-radius: 4px; font-size: 14px; font-weight: 600; cursor: pointer;">一键保存常用参数</button>
+    <button type="button" id="clearAllInput" style="flex: 1; height: 44px; background: #e53e3e; color: white; border: none; border-radius: 4px; font-size: 14px; font-weight: 600; cursor: pointer;">一键清空所有输入</button>
+  </div>
+  <button type="button" id="editFixedCost" style="width: 100%; height: 44px; background: #718096; color: white; border: none; border-radius: 4px; font-size: 14px; font-weight: 600; cursor: pointer;">修改月度固定成本</button>
+</div>
